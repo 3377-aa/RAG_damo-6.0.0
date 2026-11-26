@@ -1,0 +1,71 @@
+# 敏感配置文件
+config.py
+.env
+
+# 模型文件（需单独下载）
+models/
+bge-base-zh-v1.5/
+
+# 向量数据库
+chroma_db/
+
+# BM25索引文件
+bm25_index.pkl
+
+# Python虚拟环境
+venv/
+.env/
+
+# Python缓存
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# IDE配置
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志文件
+*.log
+
+# 临时文件
+*.tmp
+*.temp
+
+# Excel临时文件
+~$*.xlsx
+
+# Claude Code计划文件
+.claude/
+# Claude Code本地配置
+CLAUDE.md
+
+# 会话数据库（含用户数据）
+sessions.db
+
+# 测试文件
+tests/
+
+# 文档源文件（可能含敏感内容）
+documents/
+
+# 批阅报告
+批阅报告/
+
+# 题库数据
+题库/
+
+# 非必要文档
+docs/superpowers/
+
+# 以下为v5.0.0新增忽略：多向量库存储及SQLite数据
+data/
+vector_store/
+knowledge/vector_store/
