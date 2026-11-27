@@ -77,6 +77,14 @@ function initEvents() {
     $('closeSettingsBtn').addEventListener('click', () => $('settingsModal').style.display = 'none');
     $('changePasswordForm').addEventListener('submit', handleChangePassword);
 
+    // 上传文档弹窗
+    $('uploadBtn').addEventListener('click', () => {
+        $('uploadStatus').textContent = '';
+        $('uploadModal').style.display = 'flex';
+    });
+    $('closeUploadBtn').addEventListener('click', () => $('uploadModal').style.display = 'none');
+    $('uploadSubmitBtn').addEventListener('click', handleUpload);
+
     // 模式切换
     $('chatModeBtn').addEventListener('click', () => setMode('chat'));
     $('ragModeBtn').addEventListener('click', () => setMode('rag'));
@@ -172,6 +180,53 @@ async function handleChangePassword(e) {
         showToast('密码修改成功', 'success');
     } catch (err) {
         $('passwordError').textContent = err.message;
+    }
+}
+
+// ===== 文档上传 =====
+async function handleUpload() {
+    const fileInput = $('uploadFile');
+    const statusEl = $('uploadStatus');
+    const btn = $('uploadSubmitBtn');
+
+    const file = fileInput.files[0];
+    if (!file) {
+        statusEl.textContent = '请先选择文件';
+        return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+        statusEl.textContent = '文件超过 10MB 限制';
+        return;
+    }
+
+    const collection = $('uploadCollection').value;
+    btn.disabled = true;
+    btn.textContent = '上传并向量化中...';
+    statusEl.textContent = '';
+    statusEl.style.color = '#e74c3c';
+
+    try {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('collection', collection);
+
+        const res = await fetch(`${API_BASE}/documents/upload`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${state.token}` },
+            body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+        showToast(`上传成功: ${file.name} 已加入知识库`, 'success');
+        $('uploadModal').style.display = 'none';
+        fileInput.value = '';
+        loadSystemStatus();
+    } catch (err) {
+        statusEl.textContent = '上传失败: ' + err.message;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '上传';
     }
 }
 

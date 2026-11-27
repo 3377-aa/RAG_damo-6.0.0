@@ -171,7 +171,7 @@ async function handleGenerateExam(e) {
         });
 
         state.currentExam = exam;
-        renderExamPreview(exam);
+        $('examContent').innerHTML = renderExamPreview(exam);
         $('examPreview').style.display = 'block';
         $('quickReviewPanel').style.display = 'block';
         showToast('试卷生成成功！', 'success');
@@ -227,6 +227,7 @@ function renderExamPreview(exam) {
     }
 
     $('examContent').innerHTML = html;
+    return html;
 }
 
 // 渲染单个题目

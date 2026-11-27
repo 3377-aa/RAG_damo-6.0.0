@@ -8,6 +8,7 @@
 """
 import json
 import os
+import re
 import requests
 import uuid
 from datetime import datetime
@@ -30,6 +31,127 @@ except ImportError:
     DIFY_API_URL = "https://api.dify.ai/v1"
     DIFY_QUESTION_API_KEY = ""
     DIFY_GRADE_API_KEY = ""
+
+# ==================== 本地 LLM 直连（DashScope，替代 Dify） ====================
+# True: 出题/批阅直接调用 DashScope qwen（无需 Dify）；False: 走 Dify 工作流（需配置 Dify 地址和 API Key）
+USE_LOCAL_LLM = True
+
+
+def call_llm(prompt: str, temperature: float = 0.7, timeout: int = 180) -> str:
+    """直接调用 DashScope qwen 生成文本"""
+    from config import DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL, DASHSCOPE_MODEL
+    headers = {
+        "Authorization": f"Bearer {DASHSCOPE_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": DASHSCOPE_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+    }
+    resp = requests.post(f"{DASHSCOPE_BASE_URL}/chat/completions", json=payload,
+                         headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"]
+
+
+def _extract_json(text: str) -> dict:
+    """从 LLM 返回文本中提取 JSON（兼容 markdown 代码块和前后杂讯）"""
+    text = text.strip()
+    if text.startswith("```json"):
+        text = text[7:]
+    if text.startswith("```"):
+        text = text[3:]
+    if text.endswith("```"):
+        text = text[:-3]
+    text = text.strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end != -1:
+        text = text[start:end + 1]
+    return json.loads(text)
+
+
+def _llm_generate_questions(source_desc: str, material_text: str,
+                            choice_count: int, blank_count: int,
+                            short_answer_count: int, difficulty: int) -> dict:
+    """用本地 LLM 生成题目，返回结构与原 Dify 工作流一致的 JSON"""
+    material_part = f"【出题素材】\n{material_text}\n" if material_text else "（无指定素材，请基于你对主题的知识出题）\n"
+    prompt = f"""你是一名资深出题专家。请出考试题目。
+
+【出题来源】{source_desc}
+{material_part}
+【要求】
+- 选择题 {choice_count} 道：每题 4 个选项 A/B/C/D，附正确答案和解析
+- 填空题 {blank_count} 道：用 ______ 表示空格，附正确答案
+- 简答题 {short_answer_count} 道：附评分要点，reference_answer 格式 {{"total_score": 10, "points": [{{"point": "要点1", "score": 5}}, {{"point": "要点2", "score": 5}}]}}
+- 难度等级 {difficulty}（1最简单，5最难）
+- 严格只输出 JSON，不要输出任何其他文字，格式：
+{{
+  "choice_questions": [
+    {{"id": "c1", "content": "题干", "options": ["A. 选项A", "B. 选项B", "C. 选项C", "D. 选项D"], "answer": "A", "explanation": "解析", "difficulty": {difficulty}}}
+  ],
+  "blank_questions": [
+    {{"id": "b1", "content": "题干______", "answer": "答案", "difficulty": {difficulty}}}
+  ],
+  "short_answer_questions": [
+    {{"id": "s1", "content": "题干", "reference_answer": {{"total_score": 10, "points": [{{"point": "要点1", "score": 5}}, {{"point": "要点2", "score": 5}}]}}, "difficulty": {difficulty}}}
+  ]
+}}"""
+    print(f"[DEBUG] 本地 LLM 出题: {source_desc}")
+    return _normalize_questions(_extract_json(call_llm(prompt)))
+
+
+def _normalize_questions(data: dict) -> dict:
+    """归一化题目格式以匹配前端：
+    - 选择题 options 统一为 ["A. xxx", ...] 字符串数组（兼容 LLM 返回对象 {"A": ...}）
+    - 简答题 points 统一为 [{"point": ..., "score": ...}] 对象数组（兼容字符串数组）
+    """
+    for q in data.get("choice_questions", []):
+        opts = q.get("options")
+        if isinstance(opts, dict):
+            q["options"] = [f"{k}. {opts[k]}" for k in sorted(opts)]
+        elif isinstance(opts, list):
+            q["options"] = [str(o) for o in opts]
+        else:
+            q["options"] = []
+    for q in data.get("short_answer_questions", []):
+        ref = q.get("reference_answer")
+        if isinstance(ref, dict) and isinstance(ref.get("points"), list):
+            total = ref.get("total_score", 10)
+            pts = ref["points"]
+            per = round(total / len(pts), 1) if pts else 0
+            ref["points"] = [
+                p if isinstance(p, dict) else {"point": str(p), "score": per}
+                for p in pts
+            ]
+    return data
+
+
+def _llm_grade_question(question_type: str, question_content: str,
+                        correct_answer: str, student_answer: str,
+                        max_score: float) -> dict:
+    """用本地 LLM 批阅单道题"""
+    prompt = f"""你是一名严谨的阅卷老师，请批阅下面这道题。
+【题目类型】{question_type}（choice=选择题，blank=填空题/简答题）
+【题目内容】{question_content}
+【参考答案】{correct_answer}
+【学生答案】{student_answer or "（未作答）"}
+【满分】{max_score}
+
+评分要求：选择题答案完全一致给满分，否则 0 分；填空/简答题按要点给分，可给部分分。
+严格只输出 JSON，不要输出任何其他文字，格式：
+{{"score": 得分数字, "max_score": {max_score}, "feedback": "简短评语", "correct": true或false}}"""
+    return _extract_json(call_llm(prompt, temperature=0.1))
+
+
+def sanitize_filename(name: str) -> str:
+    """清理文件名中的非法字符（Windows 非法字符替换为下划线）"""
+    name = str(name).strip()
+    name = re.sub(r'[\\/:*?"<>|]', '_', name)
+    name = re.sub(r'[\x00-\x1f]', '', name)
+    name = name.strip(' .')
+    return name or "未命名"
+
 
 # 题库目录
 QUESTION_BANK_DIR = "./题库"
@@ -132,35 +254,30 @@ def generate_exam(topic: str, choice_count: int = 3, blank_count: int = 2,
     """
     print(f"正在生成试卷: {topic}")
 
-    inputs = {
-        "topic": topic,
-        "choice_count": choice_count,
-        "blank_count": blank_count,
-        "short_answer_count": short_answer_count,
-        "difficulty": difficulty
-    }
+    if USE_LOCAL_LLM:
+        # 本地 LLM 直连出题（DashScope qwen）
+        questions_json = _llm_generate_questions(
+            f"主题：{topic}", "",
+            choice_count, blank_count, short_answer_count, difficulty
+        )
+    else:
+        inputs = {
+            "topic": topic,
+            "choice_count": choice_count,
+            "blank_count": blank_count,
+            "short_answer_count": short_answer_count,
+            "difficulty": difficulty
+        }
+        result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
 
-    result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
+        # 打印完整响应用于调试
+        print(f"API响应: {json.dumps(result, ensure_ascii=False, indent=2)[:500]}...")
 
-    # 打印完整响应用于调试
-    print(f"API响应: {json.dumps(result, ensure_ascii=False, indent=2)[:500]}...")
-
-    # 解析返回结果
-    outputs = result.get("data", {}).get("outputs", {})
-    questions_json = outputs.get("questions", "{}")
-
-    # 如果是字符串，解析为JSON
-    if isinstance(questions_json, str):
-        # 去掉可能的markdown代码块
-        questions_json = questions_json.strip()
-        if questions_json.startswith("```json"):
-            questions_json = questions_json[7:]
-        if questions_json.startswith("```"):
-            questions_json = questions_json[3:]
-        if questions_json.endswith("```"):
-            questions_json = questions_json[:-3]
-        questions_json = questions_json.strip()
-        questions_json = json.loads(questions_json)
+        # 解析返回结果
+        outputs = result.get("data", {}).get("outputs", {})
+        questions_json = outputs.get("questions", "{}")
+        if isinstance(questions_json, str):
+            questions_json = _extract_json(questions_json)
 
     # 添加分值字段
     for q in questions_json.get("choice_questions", []):
@@ -244,39 +361,43 @@ def generate_exam_by_file(
         filename = os.path.basename(file_path)
         name = os.path.splitext(filename)[0] + "试卷"
 
-    inputs = {
-        "file_path": file_path,
-        "collection": collection,
-        "user_id": user_id or "exam-system",
-        "user_role": user_role or "admin",
-        "user_department": user_department or "",
-        "choice_count": choice_count,
-        "blank_count": blank_count,
-        "short_answer_count": short_answer_count,
-        "difficulty": difficulty
-    }
+    if USE_LOCAL_LLM:
+        # 本地 LLM 直连出题：从向量库取回源文档内容作为素材
+        material_text = ""
+        try:
+            from knowledge.manager import get_kb_manager
+            chunks = get_kb_manager().get_document_chunks(collection, os.path.basename(file_path))
+            if chunks:
+                material_text = "\n\n".join(c["document"] for c in chunks[:20])
+                print(f"[DEBUG] 取回源文档 {len(chunks)} 个片段作为出题素材")
+        except Exception as e:
+            print(f"[WARN] 获取文档内容失败，将仅按文件名出题: {e}")
+        questions_json = _llm_generate_questions(
+            f"文件《{os.path.basename(file_path)}》", material_text,
+            choice_count, blank_count, short_answer_count, difficulty
+        )
+    else:
+        inputs = {
+            "file_path": file_path,
+            "collection": collection,
+            "user_id": user_id or "exam-system",
+            "user_role": user_role or "admin",
+            "user_department": user_department or "",
+            "choice_count": choice_count,
+            "blank_count": blank_count,
+            "short_answer_count": short_answer_count,
+            "difficulty": difficulty
+        }
+        result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
 
-    result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
+        # 打印完整响应用于调试
+        print(f"API响应: {json.dumps(result, ensure_ascii=False, indent=2)[:500]}...")
 
-    # 打印完整响应用于调试
-    print(f"API响应: {json.dumps(result, ensure_ascii=False, indent=2)[:500]}...")
-
-    # 解析返回结果
-    outputs = result.get("data", {}).get("outputs", {})
-    questions_json = outputs.get("questions", "{}")
-
-    # 如果是字符串，解析为JSON
-    if isinstance(questions_json, str):
-        # 去掉可能的markdown代码块
-        questions_json = questions_json.strip()
-        if questions_json.startswith("```json"):
-            questions_json = questions_json[7:]
-        if questions_json.startswith("```"):
-            questions_json = questions_json[3:]
-        if questions_json.endswith("```"):
-            questions_json = questions_json[:-3]
-        questions_json = questions_json.strip()
-        questions_json = json.loads(questions_json)
+        # 解析返回结果
+        outputs = result.get("data", {}).get("outputs", {})
+        questions_json = outputs.get("questions", "{}")
+        if isinstance(questions_json, str):
+            questions_json = _extract_json(questions_json)
 
     # 添加分值字段和溯源信息
     for q in questions_json.get("choice_questions", []):
@@ -415,32 +536,27 @@ def generate_exam_by_file_with_chapters(
         filename = os.path.basename(file_path)
         name = os.path.splitext(filename)[0] + "试卷"
 
-    # 调用 Dify 工作流出题（传入完整章节内容）
-    inputs = {
-        "material_content": materials_text,
-        "choice_count": choice_count,
-        "blank_count": blank_count,
-        "short_answer_count": short_answer_count,
-        "difficulty": difficulty
-    }
+    # 出题（传入完整章节内容）
+    if USE_LOCAL_LLM:
+        questions_json = _llm_generate_questions(
+            f"文件《{os.path.basename(file_path)}》章节内容", materials_text,
+            choice_count, blank_count, short_answer_count, difficulty
+        )
+    else:
+        inputs = {
+            "material_content": materials_text,
+            "choice_count": choice_count,
+            "blank_count": blank_count,
+            "short_answer_count": short_answer_count,
+            "difficulty": difficulty
+        }
+        result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
 
-    result = call_dify_workflow(DIFY_QUESTION_API_KEY, inputs)
-
-    # 解析返回结果
-    outputs = result.get("data", {}).get("outputs", {})
-    questions_json = outputs.get("questions", "{}")
-
-    # 如果是字符串，解析为JSON
-    if isinstance(questions_json, str):
-        questions_json = questions_json.strip()
-        if questions_json.startswith("```json"):
-            questions_json = questions_json[7:]
-        if questions_json.startswith("```"):
-            questions_json = questions_json[3:]
-        if questions_json.endswith("```"):
-            questions_json = questions_json[:-3]
-        questions_json = questions_json.strip()
-        questions_json = json.loads(questions_json)
+        # 解析返回结果
+        outputs = result.get("data", {}).get("outputs", {})
+        questions_json = outputs.get("questions", "{}")
+        if isinstance(questions_json, str):
+            questions_json = _extract_json(questions_json)
 
     # 添加分值字段和溯源信息
     for q in questions_json.get("choice_questions", []):
@@ -1046,6 +1162,26 @@ def grade_question(question: dict, student_answer: str, user_token: str = None) 
         correct_answer = question.get("answer", "")
         max_score = question.get("score", 3)  # 从试卷获取分值，默认3分
 
+    print(f"[DEBUG] 批阅题目: 类型={question_type}, ID={question.get('id', 0)}")
+
+    if USE_LOCAL_LLM:
+        # 本地 LLM 直连批阅（DashScope qwen）
+        try:
+            return _llm_grade_question(
+                question_type, question.get("content", ""),
+                correct_answer, student_answer, max_score
+            )
+        except Exception as e:
+            print(f"[ERROR] 批阅题目失败: {e}")
+            # 返回默认结果，避免整个批阅流程失败
+            return {
+                "score": 0,
+                "max_score": max_score,
+                "feedback": f"批阅服务暂时不可用: {str(e)}",
+                "correct": False,
+                "error": True
+            }
+
     inputs = {
         "question_id": question.get("id", 0),
         "question_type": question_type,
@@ -1058,8 +1194,6 @@ def grade_question(question: dict, student_answer: str, user_token: str = None) 
         "user_role": "admin",
         "user_department": ""
     }
-
-    print(f"[DEBUG] 批阅题目: 类型={question_type}, ID={question.get('id', 0)}")
 
     try:
         result = call_dify_workflow(DIFY_GRADE_API_KEY, inputs)

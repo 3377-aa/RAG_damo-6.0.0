@@ -73,6 +73,7 @@
                     <span class="role" id="userRole">-</span>
                 </div>
                 <div class="header-actions">
+                    <button id="uploadBtn" class="btn-icon" title="上传文档到知识库">📤</button>
                     <a href="api-test.html" class="btn-icon" title="API 测试终端" style="text-decoration:none;">🔌</a>
                     <a href="exam.html" class="btn-icon" title="出题系统" style="text-decoration:none;">📝</a>
                     <button id="settingsBtn" class="btn-icon" title="设置">⚙</button>
@@ -177,6 +178,30 @@
                     <button id="showAuditLogsBtn" class="btn btn-secondary">查看审计日志</button>
                     <button id="buildGraphBtn" class="btn btn-secondary">重建知识图谱</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 上传文档弹窗 -->
+    <div id="uploadModal" class="modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>上传文档到知识库</h2>
+                <button class="modal-close" id="closeUploadBtn">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>选择文件（支持 pdf / docx / doc / xlsx / txt，最大 10MB）</label>
+                    <input type="file" id="uploadFile" accept=".pdf,.docx,.doc,.xlsx,.txt">
+                </div>
+                <div class="form-group">
+                    <label>目标知识库</label>
+                    <select id="uploadCollection" class="form-control">
+                        <option value="public_kb">public_kb（公共知识库）</option>
+                    </select>
+                </div>
+                <div id="uploadStatus" style="color:#e74c3c;margin:8px 0;"></div>
+                <button id="uploadSubmitBtn" class="btn btn-primary">上传</button>
             </div>
         </div>
     </div>
