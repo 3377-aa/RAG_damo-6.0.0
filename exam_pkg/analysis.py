@@ -177,8 +177,13 @@ class ExamAnalysisReport:
 class ExamAnalysisDB:
     """题库分析数据库"""
 
-    def __init__(self):
-        """初始化数据库连接（表结构由 data.db 统一管理）"""
+    def __init__(self, db_path=None):
+        """初始化数据库连接（表结构由 data.db 统一管理）
+
+        db_path: 兼容旧代码的实例化参数（如 ExamAnalysisDB("./data/exam_analysis.db")），
+                 统一管理层下仅作记录，实际读写由 get_connection("exam") 负责。
+        """
+        self.db_path = db_path or "./data/exam_analysis.db"
         init_databases()
 
     # ==================== 题目-制度关联 ====================

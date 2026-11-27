@@ -127,7 +127,10 @@ class Recommendation:
 class OutlineDB:
     """纲要缓存数据库"""
 
-    def __init__(self):
+    def __init__(self, db_path=None):
+        """db_path: 兼容旧代码的实例化参数（如 OutlineDB("./data/outline_cache.db")），
+        实际读写由 get_connection("knowledge") 统一负责。"""
+        self.db_path = db_path or "./data/outline_cache.db"
         init_databases()
         self._init_db()
 

@@ -112,7 +112,10 @@ class QualityReport:
 class FeedbackDB:
     """反馈数据库"""
 
-    def __init__(self):
+    def __init__(self, db_path=None):
+        """db_path: 兼容旧代码的实例化参数（如 FeedbackDB("./data/feedback.db")），
+        实际读写由 get_connection("core") 统一负责。"""
+        self.db_path = db_path or "./data/feedback.db"
         init_databases()
 
     def _init_db(self):
